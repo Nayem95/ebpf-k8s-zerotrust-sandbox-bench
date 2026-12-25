@@ -36,14 +36,16 @@ flowchart LR
 | `C0_baseline` | Unhardened `kind` FinTech stack | Baseline reference |
 | `C1_netpol_kyverno` | `C0` + Default-Deny `NetworkPolicy` + Kyverno `Enforce` | `C1 − C0`: Admission & L3/L4 policy overhead |
 | `C2_plus_ebpf_tetragon` | `C1` + Cilium Tetragon eBPF `TracingPolicyNamespaced` | `C2 − C1`: Kernel tracing overhead |
-| `C3_full_hardened_sandbox` | `C2` + Non-root `readOnlyRootFilesystem` + `RuntimeDefault` seccomp + Ansible systemd drop-in | `C3 − C2`: Sandboxing & hardening overhead |
+| `C3_full_hardened_sandbox` | `C2` + Non-root `readOnlyRootFilesystem` + `RuntimeDefault` seccomp *(companion host drop-in: `systemd_sandbox.yml`)* | `C3 − C2`: Container sandboxing & hardening overhead |
+
+> **Scope Note (Host `systemd` Drop-In):** `C3_full_hardened_sandbox` directly measures in-cluster Pod Security Context (`runAsNonRoot`, `readOnlyRootFilesystem`, `drop: [ALL]`) and `RuntimeDefault` seccomp. The playbook `security/ansible-systemd-sandbox/systemd_sandbox.yml` provides the companion **host-level OS sandboxing drop-in artifact** (`NoNewPrivileges=true`, `ProtectSystem=strict`, `SystemCallFilter=@system-service`) for non-containerized daemons rather than modifying the `kind` container runtime itself.
 
 ---
 
 ## Research Questions
 
 - **RQ1 (Attack Containment & Compliance Gain):** Across the 10-test reproducible suite (`benchmarks/attack_sim.sh`) and external scanners (Trivy, Kubescape, Lynis), how does Attack Containment Rate (%) and compliance score progress from `C0_baseline` to `C3_full_hardened_sandbox`?
-- **RQ2 (Layer-by-Layer Performance Overhead):** At 50 and 100 concurrent connections across 3 trials (Mean ± Std), how much `p50/p95/p99` latency, throughput (RPS), CPU/RAM, and pod-failover recovery overhead is introduced individually by NetworkPolicy/Kyverno (`C1 − C0`), eBPF Tetragon (`C2 − C1`), and OS/container sandboxing (`C3 − C2`)?
+- **RQ2 (Layer-by-Layer Performance Overhead):** At 50 and 100 concurrent connections across 3 trials (Mean ± Std), how much `p50/p95/p99` latency, throughput (RPS), CPU/RAM, benign eBPF alert noise, and pod-failover recovery overhead (including dropped requests under active load) is introduced individually by NetworkPolicy/Kyverno (`C1 − C0`), eBPF Tetragon (`C2 − C1`), and container sandboxing (`C3 − C2`)?
 
 ---
 
@@ -54,7 +56,8 @@ ebpf-k8s-zerotrust-sandbox-bench/
 ├── .github/workflows/ci.yml               # Offline ruff, yamllint, bash -n, pytest + ansible syntax check
 ├── app/payment_api/                       # Clean-room FastAPI Payment API + Dockerfile
 ├── cluster/
-│   ├── kind-config.yaml                   # 2-node kind cluster with BPF/debugfs mounts
+│   ├── kind-config.yaml                   # 2-node kind cluster (disableDefaultCNI for Calico/Cilium)
+│   ├── external-sim/echo.yaml             # Reachable echo pod for genuine T04 egress test
 │   ├── app-baseline/                      # C0 unhardened manifests
 │   └── app-hardened/                      # C3 hardened Kustomize patch (nginx-unprivileged + non-root)
 ├── security/
@@ -97,6 +100,9 @@ make test
 See [`docs/EC2_RUNBOOK.md`](docs/EC2_RUNBOOK.md) for installing `kind`, `kubectl`, `helm`, `tetragon`, `kyverno`, and `hey`, then running:
 
 ```bash
+make cluster-up
+make install-cni-and-metrics   # Calico CNI (NetworkPolicy enforcement) + metrics-server
+make deploy-external-sim       # Reachable echo service for T04 egress test
 make bench CONFIG=C0_baseline
 make bench CONFIG=C1_netpol_kyverno
 make bench CONFIG=C2_plus_ebpf_tetragon

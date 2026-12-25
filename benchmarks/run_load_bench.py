@@ -4,11 +4,14 @@ Ablation Matrix:
 - C0_baseline: Unhardened kind deployment (baseline latency, throughput, CPU/RAM, failover)
 - C1_netpol_kyverno: + Default-Deny NetworkPolicies + Kyverno admission policies
 - C2_plus_ebpf_tetragon: + Cilium Tetragon eBPF kernel syscall tracing
-- C3_full_hardened_sandbox: + Non-root readOnlyRootFilesystem + RuntimeDefault seccomp + systemd drop-in
+- C3_full_hardened_sandbox: + Non-root readOnlyRootFilesystem + RuntimeDefault seccomp
+  (Note: `security/ansible-systemd-sandbox/systemd_sandbox.yml` provides the companion host-level
+  OS sandboxing drop-in artifact and is not attached directly to the `kind` container process.)
 
 Modes:
 - `live`: Executes real `hey` load tests (50 & 100 concurrent connections), `kubectl top`
-          sampling, and real pod-delete failover recovery timing.
+          sampling, Tetragon benign false-positive alert counting, and pod-delete failover
+          recovery timing executed *concurrently* under active load (measuring dropped requests).
 - `mock`: Isolated plumbing smoke check ONLY (writes to `mock_overhead_summary.csv` so
           synthetic smoke rows never overwrite real experimental CSVs).
 """
@@ -70,19 +73,69 @@ def collect_metadata(mode: str, trials: int, duration_sec: int) -> dict[str, obj
 
 
 def parse_hey_output(output: str) -> dict[str, float]:
-    """Extract RPS and p50/p95/p99 latency (in ms) from `hey` stdout."""
+    """Extract RPS, p50/p95/p99 latency (ms), and error counts/rate from `hey` stdout."""
     rps_m = re.search(r"Requests/sec:\s*([\d.]+)", output)
     p50_m = re.search(r"50%\s+in\s+([\d.]+)\s+secs", output)
     p95_m = re.search(r"95%\s+in\s+([\d.]+)\s+secs", output)
     p99_m = re.search(r"99%\s+in\s+([\d.]+)\s+secs", output)
     if not (rps_m and p50_m and p95_m and p99_m):
         raise ValueError(f"Could not parse hey output:\n{output[:400]}")
+
+    total_reqs = 0
+    ok_200 = 0
+    status_section = re.search(r"Status code distribution:\s*(.*?)(?:\n\s*\n|Error distribution:|\Z)", output, re.S)
+    if status_section:
+        for code, count in re.findall(r"\[(\d+)\]\s+(\d+)\s+responses", status_section.group(1)):
+            c_int = int(count)
+            total_reqs += c_int
+            if int(code) == 200:
+                ok_200 += c_int
+
+    err_section = re.search(r"Error distribution:\s*(.*)", output, re.S)
+    conn_errors = 0
+    if err_section:
+        for count in re.findall(r"\[(\d+)\]", err_section.group(1)):
+            conn_errors += int(count)
+        total_reqs += conn_errors
+
+    non_200 = max(0, (total_reqs - conn_errors) - ok_200)
+    failed_reqs = non_200 + conn_errors
+    error_pct = (failed_reqs / total_reqs * 100.0) if total_reqs > 0 else 0.0
+
     return {
         "rps": float(rps_m.group(1)),
         "p50_ms": float(p50_m.group(1)) * 1000.0,
         "p95_ms": float(p95_m.group(1)) * 1000.0,
         "p99_ms": float(p99_m.group(1)) * 1000.0,
+        "total_reqs": float(total_reqs),
+        "failed_reqs": float(failed_reqs),
+        "error_pct": round(error_pct, 4),
     }
+
+
+def count_tetragon_benign_alerts(namespace: str, since_sec: int) -> int:
+    """Count Tetragon policy events emitted for `namespace` during clean benign load."""
+    proc = subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            "kube-system",
+            "logs",
+            "-l",
+            "app.kubernetes.io/name=tetragon",
+            f"--since={since_sec + 2}s",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return 0
+    return sum(
+        1
+        for line in proc.stdout.splitlines()
+        if namespace in line and ("process_kprobe" in line or "process_exec" in line)
+    )
 
 
 def sample_pod_resources(namespace: str) -> tuple[float, float]:
@@ -164,11 +217,24 @@ def compute_incremental_deltas(summary_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def aggregate_trials(per_trial_df: pd.DataFrame) -> pd.DataFrame:
-    metrics = ["rps", "p50_ms", "p95_ms", "p99_ms", "cpu_m", "mem_mib", "failover_sec"]
+    metrics = [
+        "rps",
+        "p50_ms",
+        "p95_ms",
+        "p99_ms",
+        "cpu_m",
+        "mem_mib",
+        "benign_ebpf_alerts",
+        "failover_sec",
+        "failover_failed_reqs",
+        "failover_error_pct",
+    ]
     rows: list[dict[str, object]] = []
     for (cfg, conc), grp in per_trial_df.groupby(["config", "concurrency"], sort=False):
         row: dict[str, object] = {"config": cfg, "concurrency": int(conc), "n_trials": int(len(grp))}
         for col in metrics:
+            if col not in grp.columns:
+                continue
             vals = pd.to_numeric(grp[col], errors="coerce").dropna()
             row[f"{col}_mean"] = round(float(vals.mean()), 3) if not vals.empty else 0.0
             row[f"{col}_std"] = round(float(vals.std(ddof=1)) if len(vals) > 1 else 0.0, 3)
@@ -196,10 +262,50 @@ def run_mock_trials(configs: list[str], concurrencies: list[int], trials: int, s
                         "p99_ms": round(base_p50 * 2.5 + abs(rng.normal(0, 0.9)), 3),
                         "cpu_m": round(120.0 * scale + abs(rng.normal(0, 4)), 2),
                         "mem_mib": round(360.0 + 28.0 * idx + abs(rng.normal(0, 6)), 2),
+                        "benign_ebpf_alerts": int(idx >= 2 and rng.random() < 0.2),
                         "failover_sec": round(4.2 + 0.3 * idx + abs(rng.normal(0, 0.2)), 3),
+                        "failover_failed_reqs": int(abs(rng.normal(2, 1))),
+                        "failover_error_pct": round(abs(rng.normal(0.05, 0.02)), 4),
                     }
                 )
     return pd.DataFrame(rows)
+
+
+def run_failover_under_load(
+    target_url: str,
+    namespace: str,
+    concurrency: int,
+    payload: str,
+    load_duration_sec: int = 20,
+) -> tuple[float, float, float]:
+    """Delete one payment-api pod *while* `hey` sends active traffic; return (failover_sec, failed_reqs, error_pct)."""
+    hey_proc = subprocess.Popen(
+        [
+            "hey",
+            "-z",
+            f"{load_duration_sec}s",
+            "-c",
+            str(concurrency),
+            "-m",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            payload,
+            target_url,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    time.sleep(2.0)
+    failover_sec = measure_pod_failover_sec(namespace)
+    stdout, _ = hey_proc.communicate(timeout=load_duration_sec + 30)
+    try:
+        fo_stats = parse_hey_output(stdout)
+        return failover_sec, fo_stats["failed_reqs"], fo_stats["error_pct"]
+    except ValueError:
+        return failover_sec, -1.0, -1.0
 
 
 def run_live_trials(
@@ -243,20 +349,36 @@ def run_live_trials(
                 check=True,
             )
             stats = parse_hey_output(proc.stdout)
+            benign_alerts = (
+                count_tetragon_benign_alerts(namespace, duration_sec)
+                if config in ("C2_plus_ebpf_tetragon", "C3_full_hardened_sandbox")
+                else 0
+            )
             cpu_m, mem_mib = sample_pod_resources(namespace)
-            failover_sec = measure_pod_failover_sec(namespace)
+            failover_sec, fo_failed, fo_err_pct = run_failover_under_load(
+                target_url, namespace, conc, payload, load_duration_sec=max(15, duration_sec)
+            )
             rows.append(
                 {
                     "trial": t,
                     "config": config,
                     "concurrency": conc,
-                    **stats,
+                    "rps": stats["rps"],
+                    "p50_ms": stats["p50_ms"],
+                    "p95_ms": stats["p95_ms"],
+                    "p99_ms": stats["p99_ms"],
                     "cpu_m": cpu_m,
                     "mem_mib": mem_mib,
+                    "benign_ebpf_alerts": benign_alerts,
                     "failover_sec": round(failover_sec, 3),
+                    "failover_failed_reqs": fo_failed,
+                    "failover_error_pct": fo_err_pct,
                 }
             )
-            print(f"[{config}] c={conc} trial={t}/{trials} p99={stats['p99_ms']:.2f}ms rps={stats['rps']:.1f}")
+            print(
+                f"[{config}] c={conc} trial={t}/{trials} p99={stats['p99_ms']:.2f}ms "
+                f"rps={stats['rps']:.1f} benign_alerts={benign_alerts} fo_err={fo_err_pct:.2f}%"
+            )
     return pd.DataFrame(rows)
 
 

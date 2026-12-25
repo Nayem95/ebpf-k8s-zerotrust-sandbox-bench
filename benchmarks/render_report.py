@@ -39,11 +39,13 @@ def render_markdown(results_dir: Path) -> str:
         [
             "### Load & Failover Summary (Mean ± Std)",
             "",
-            "| Config | Conc. | RPS | p50 (ms) | p95 (ms) | p99 (ms) | CPU (m) | RAM (MiB) | Failover (s) |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Config | Conc. | RPS | p50 (ms) | p95 (ms) | p99 (ms) | CPU (m) | RAM (MiB) | Benign Alerts | Failover (s) | FO Err % |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for _, r in df.iterrows():
+        benign = f"{r['benign_ebpf_alerts_mean']:.1f}" if "benign_ebpf_alerts_mean" in df.columns else "N/A"
+        fo_err = f"{r['failover_error_pct_mean']:.2f}%" if "failover_error_pct_mean" in df.columns else "N/A"
         lines.append(
             f"| `{r['config']}` | {int(r['concurrency'])} | "
             f"{r['rps_mean']:.1f} ± {r['rps_std']:.1f} | "
@@ -51,27 +53,47 @@ def render_markdown(results_dir: Path) -> str:
             f"{r['p95_ms_mean']:.2f} ± {r['p95_ms_std']:.2f} | "
             f"{r['p99_ms_mean']:.2f} ± {r['p99_ms_std']:.2f} | "
             f"{r['cpu_m_mean']:.1f} | {r['mem_mib_mean']:.1f} | "
-            f"{r['failover_sec_mean']:.2f} ± {r['failover_sec_std']:.2f} |"
+            f"{benign} | {r['failover_sec_mean']:.2f} ± {r['failover_sec_std']:.2f} | {fo_err} |"
         )
     lines.append("")
 
     attack_path = results_dir / "attack_containment.csv"
     if attack_path.exists():
         adf = pd.read_csv(attack_path)
-        lines.extend(
-            [
-                "### Attack Containment Rate (10-Test Suite)",
-                "",
-                "| Config | Tests Run | Contained / Detected | Rate (%) | Mean Latency (ms) |",
-                "|---|---:|---:|---:|---:|",
-            ]
-        )
-        for cfg, grp in adf.groupby("config"):
-            hits = int(grp["contained_or_detected"].sum())
-            total = int(len(grp))
-            lines.append(
-                f"| `{cfg}` | {total} | {hits} | {hits / total * 100.0:.1f}% | {grp['detection_latency_ms'].mean():.1f} |"
+        has_split = "blocked_by_runtime" in adf.columns and "traced_by_ebpf" in adf.columns
+        if has_split:
+            lines.extend(
+                [
+                    "### Attack Containment & eBPF Observability (10-Test Suite)",
+                    "",
+                    "| Config | Tests | Blocked (Runtime) | Traced (eBPF) | Either (%) | Mean Latency (ms) |",
+                    "|---|---:|---:|---:|---:|---:|",
+                ]
             )
+            for cfg, grp in adf.groupby("config"):
+                total = int(len(grp))
+                blk = int(grp["blocked_by_runtime"].sum())
+                trc = int(grp["traced_by_ebpf"].sum())
+                hits = int(grp["contained_or_detected"].sum())
+                lines.append(
+                    f"| `{cfg}` | {total} | {blk}/{total} | {trc}/{total} | "
+                    f"{hits / total * 100.0:.1f}% | {grp['detection_latency_ms'].mean():.1f} |"
+                )
+        else:
+            lines.extend(
+                [
+                    "### Attack Containment Rate (10-Test Suite)",
+                    "",
+                    "| Config | Tests Run | Contained / Detected | Rate (%) | Mean Latency (ms) |",
+                    "|---|---:|---:|---:|---:|",
+                ]
+            )
+            for cfg, grp in adf.groupby("config"):
+                hits = int(grp["contained_or_detected"].sum())
+                total = int(len(grp))
+                lines.append(
+                    f"| `{cfg}` | {total} | {hits} | {hits / total * 100.0:.1f}% | {grp['detection_latency_ms'].mean():.1f} |"
+                )
         lines.append("")
 
     found_plots = [(t, p) for t, p in PLOTS if (results_dir / Path(p).name).exists()]

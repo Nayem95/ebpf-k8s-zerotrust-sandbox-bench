@@ -30,6 +30,8 @@ make setup && source .venv/bin/activate
 
 docker build -t mock-payment-api:local app/payment_api
 make cluster-up
+make install-cni-and-metrics   # Calico CNI (enforces NetworkPolicy) + metrics-server (real CPU/RAM)
+make deploy-external-sim       # Reachable echo pod in `external-sim` for T04 egress test
 kind load docker-image mock-payment-api:local --name zerotrust-bench
 ```
 
@@ -41,8 +43,8 @@ kind load docker-image mock-payment-api:local --name zerotrust-bench
    make bench CONFIG=C0_baseline
    ```
 2. **C1 (+NetworkPolicy & Kyverno):**
-   > **CNI Enforcement Note:** Default `kindnet` does not enforce `NetworkPolicy`. For strict L3/L4 blocking on `T04`/`T05`, set `networking.disableDefaultCNI: true` in `cluster/kind-config.yaml` and install **Calico** or **Cilium** before applying `security/network-policies/`.
    ```bash
+   helm repo add kyverno https://kyverno.github.io/kyverno/ && helm repo update
    helm repo add kyverno https://kyverno.github.io/kyverno/ && helm repo update
    helm upgrade --install kyverno kyverno/kyverno -n kyverno --create-namespace --wait
    kubectl apply -f security/network-policies/ -f security/kyverno-policies/

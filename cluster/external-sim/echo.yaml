@@ -1,0 +1,54 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: external-sim
+  labels:
+    app.kubernetes.io/part-of: zerotrust-sandbox-bench
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-echo
+  namespace: external-sim
+  labels:
+    app: external-echo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: external-echo
+  template:
+    metadata:
+      labels:
+        app: external-echo
+    spec:
+      containers:
+        - name: echo
+          image: nginxinc/nginx-unprivileged:1.27-alpine
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: external-echo-svc
+  namespace: external-sim
+spec:
+  selector:
+    app: external-echo
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

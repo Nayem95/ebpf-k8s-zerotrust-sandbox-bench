@@ -32,9 +32,9 @@ The testbed deploys an Nginx ingress proxy, a two-replica FastAPI payment API, a
   \item \textbf{C0 (Baseline):} Unhardened deployment without policies or tracing.
   \item \textbf{C1 (+NetPol \& Kyverno):} Adds default-deny Ingress/Egress NetworkPolicies and enforcing Kyverno policies (privileged, hostPath, non-root).
   \item \textbf{C2 (+eBPF Tetragon):} Adds \texttt{TracingPolicyNamespaced} hooks on \texttt{security\_file\_open} (\texttt{/etc/shadow}), \texttt{sys\_ptrace}, and \texttt{sys\_execve}.
-  \item \textbf{C3 (+Hardened Sandbox):} Enables \texttt{runAsNonRoot}, \texttt{readOnlyRootFilesystem}, \texttt{drop: [ALL]}, \texttt{RuntimeDefault} seccomp, and an Ansible-applied systemd sandboxing drop-in (\texttt{NoNewPrivileges=true}, \texttt{ProtectSystem=strict}).
+  \item \textbf{C3 (+Hardened Sandbox):} Enables \texttt{runAsNonRoot}, \texttt{readOnlyRootFilesystem}, \texttt{drop: [ALL]}, and \texttt{RuntimeDefault} seccomp inside the pod; an accompanying Ansible systemd drop-in (\texttt{NoNewPrivileges=true}, \texttt{ProtectSystem=strict}) is supplied as a host-level hardening artifact rather than attached directly to the \texttt{kind} container process.
 \end{itemize}
-Attack containment is evaluated using a 10-test clean-room simulator (\texttt{attack\_sim.sh}). Load overhead is measured with \texttt{hey} at $c \in \{50, 100\}$ concurrent connections across 3 independent trials alongside CPU/RAM sampling and pod-deletion failover recovery time.
+Attack containment is evaluated using a 10-test clean-room simulator (\texttt{attack\_sim.sh}) that reports \texttt{blocked\_by\_runtime} and \texttt{traced\_by\_ebpf} separately, uses unique per-probe nonces with \texttt{--since=}, and probes a reachable \texttt{external-sim} echo service to validate egress blocking against Calico-enforced NetworkPolicies. Load overhead, benign eBPF alert noise, and pod-deletion failover error rates under active load are measured with \texttt{hey} at $c \in \{50, 100\}$ concurrent connections across 3 independent trials with \texttt{metrics-server} CPU/RAM sampling.
 
 \section{Empirical Results}
 \emph{[Populate Table~\ref{tab:overhead} strictly from \texttt{results/overhead\_summary.csv} and \texttt{results/attack\_containment.csv} after live AWS EC2 execution.]}

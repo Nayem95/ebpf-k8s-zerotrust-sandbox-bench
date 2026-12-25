@@ -1,4 +1,4 @@
-.PHONY: help setup lint test cluster-up cluster-down deploy-baseline deploy-hardened apply-security attack-sim bench plot report note clean
+.PHONY: help setup lint test cluster-up cluster-down install-cni-and-metrics deploy-external-sim deploy-baseline deploy-hardened apply-security attack-sim bench plot report note clean
 
 PYTHON ?= python3
 VENV ?= .venv
@@ -13,10 +13,13 @@ help:
 	@echo "  make setup            Create Python venv and install analysis/test deps"
 	@echo "  make lint             Run ruff and yamllint checks"
 	@echo "  make test             Run offline pytest suite (manifests, Ansible syntax, stats)"
-	@echo "  make cluster-up       Create kind Kubernetes cluster"
-	@echo "  make cluster-down     Delete kind Kubernetes cluster"
-	@echo "  make deploy-baseline  Deploy C0 baseline FinTech demo stack"
-	@echo "  make deploy-hardened  Deploy hardened FinTech demo stack"
+	@echo "  make cluster-up              Create kind cluster (disableDefaultCNI for Calico/Cilium)"
+	@echo "  make install-cni-and-metrics Install Calico CNI (NetworkPolicy enforcement) + metrics-server"
+	@echo "  make deploy-external-sim     Deploy reachable external-sim echo pod for T04 egress test"
+	@echo "  make cluster-down            Delete kind Kubernetes cluster"
+	@echo "  make deploy-baseline         Deploy C0 baseline FinTech demo stack"
+	@echo "  make deploy-hardened         Deploy C3 hardened Pod Security Context + seccomp stack"
+	@echo "                               (Note: systemd_sandbox.yml is a companion host drop-in artifact)"
 	@echo "  make apply-security   Apply NetworkPolicies, Kyverno, and Tetragon eBPF policies"
 	@echo "  make attack-sim       Run 10 safe container-escape / policy-violation tests"
 	@echo "  make bench            Run load & failover benchmark for CONFIG=<C0..C3>"
@@ -38,6 +41,17 @@ test:
 
 cluster-up:
 	kind create cluster --name zerotrust-bench --config cluster/kind-config.yaml
+
+install-cni-and-metrics:
+	kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.2/manifests/calico.yaml
+	kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
+	kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+	kubectl -n kube-system patch deployment metrics-server --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+	kubectl -n kube-system rollout status deployment/metrics-server --timeout=120s
+
+deploy-external-sim:
+	kubectl apply -f cluster/external-sim/echo.yaml
+	kubectl -n external-sim rollout status deployment/external-echo --timeout=120s
 
 cluster-down:
 	kind delete cluster --name zerotrust-bench
