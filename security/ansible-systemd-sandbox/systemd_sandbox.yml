@@ -1,0 +1,47 @@
+---
+- name: Apply clean-room systemd sandboxing hardening drop-in
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    sandbox_dir: /tmp/zerotrust_systemd_sandbox
+    unit_dropin: "{{ sandbox_dir }}/99-zerotrust-sandbox.conf"
+  tasks:
+    - name: Ensure clean-room sandbox drop-in directory exists
+      ansible.builtin.file:
+        path: "{{ sandbox_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: Write hardened systemd sandboxing drop-in configuration
+      ansible.builtin.copy:
+        dest: "{{ unit_dropin }}"
+        mode: "0644"
+        content: |
+          [Service]
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          PrivateDevices=true
+          ProtectKernelTunables=true
+          ProtectKernelModules=true
+          ProtectControlGroups=true
+          RestrictSUIDSGID=true
+          RestrictNamespaces=false
+          LockPersonality=true
+          CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+          SystemCallArchitectures=native
+          SystemCallFilter=@system-service
+          SystemCallFilter=~@privileged @resources @mount @debug @reboot
+
+    - name: Verify systemd drop-in exists
+      ansible.builtin.stat:
+        path: "{{ unit_dropin }}"
+      register: dropin_stat
+
+    - name: Assert drop-in file was created successfully
+      ansible.builtin.assert:
+        that:
+          - dropin_stat.stat.exists
+        fail_msg: "Systemd sandbox drop-in file was not created."

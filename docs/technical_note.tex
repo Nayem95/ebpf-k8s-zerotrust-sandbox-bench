@@ -1,0 +1,74 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\title{Quantifying Security-Performance Trade-offs of eBPF Kernel Tracing, Kubernetes Zero-Trust Policies, and OS Sandboxing}
+
+\author{
+\IEEEauthorblockN{Md. Julker Nine}
+\IEEEauthorblockA{Independent Systems Security Research\\
+GitHub: \url{https://github.com/Nayem95/ebpf-k8s-zerotrust-sandbox-bench}}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Defense-in-depth hardening for containerized payment microservices commonly layers network isolation, admission control, kernel-level eBPF telemetry, and process sandboxing. While these controls improve compliance (PCI-DSS, CIS Benchmarks) and contain container-escape attempts, their individual contributions to tail latency, throughput degradation, resource consumption, and pod failover recovery remain under-measured in practice. We present a reproducible four-stage ablation benchmark (\texttt{C0}--\texttt{C3}) on a Kubernetes (\texttt{kind}) FinTech stack combining default-deny NetworkPolicies, Kyverno policies, Cilium Tetragon eBPF syscall tracing, and systemd/seccomp sandboxing. \emph{[Insert final 3-trial Mean $\pm$ Std headline numbers after live AWS EC2 execution.]}
+\end{abstract}
+
+\begin{IEEEkeywords}
+eBPF, Kubernetes Security, Zero-Trust, Sandboxing, Tail Latency, Failover Overhead, Attack Containment
+\end{IEEEkeywords}
+
+\section{Related Work \& Motivation}
+Modern cloud-native workloads balance least-privilege isolation against strict latency service-level objectives. Capability-based sandboxing frameworks such as Capsicum~\cite{watson2010capsicum} demonstrated low-overhead compartmentalization at the OS boundary, while eBPF~\cite{gregg2019bpf} enables safe, programmable kernel-space observability via platforms such as Cilium Tetragon~\cite{tetragon2026}. At the orchestration tier, Kubernetes NetworkPolicies, admission controllers such as Kyverno~\cite{kyverno2026}, and hardening standards including the CIS Kubernetes Benchmark~\cite{cis2026k8s} and PCI-DSS v4.0~\cite{pcidss2024} prescribe layered defenses. Our study isolates the incremental runtime cost of each layer under concurrent payment-API traffic.
+
+\section{Experimental Design (C0--C3 Ablation)}
+The testbed deploys an Nginx ingress proxy, a two-replica FastAPI payment API, and MySQL~8.0 in a two-node \texttt{kind} cluster:
+\begin{itemize}
+  \item \textbf{C0 (Baseline):} Unhardened deployment without policies or tracing.
+  \item \textbf{C1 (+NetPol \& Kyverno):} Adds default-deny Ingress/Egress NetworkPolicies and enforcing Kyverno policies (privileged, hostPath, non-root).
+  \item \textbf{C2 (+eBPF Tetragon):} Adds \texttt{TracingPolicyNamespaced} hooks on \texttt{security\_file\_open} (\texttt{/etc/shadow}), \texttt{sys\_ptrace}, and \texttt{sys\_execve}.
+  \item \textbf{C3 (+Hardened Sandbox):} Enables \texttt{runAsNonRoot}, \texttt{readOnlyRootFilesystem}, \texttt{drop: [ALL]}, \texttt{RuntimeDefault} seccomp, and an Ansible-applied systemd sandboxing drop-in (\texttt{NoNewPrivileges=true}, \texttt{ProtectSystem=strict}).
+\end{itemize}
+Attack containment is evaluated using a 10-test clean-room simulator (\texttt{attack\_sim.sh}). Load overhead is measured with \texttt{hey} at $c \in \{50, 100\}$ concurrent connections across 3 independent trials alongside CPU/RAM sampling and pod-deletion failover recovery time.
+
+\section{Empirical Results}
+\emph{[Populate Table~\ref{tab:overhead} strictly from \texttt{results/overhead\_summary.csv} and \texttt{results/attack\_containment.csv} after live AWS EC2 execution.]}
+
+\begin{table}[t]
+\centering
+\caption{Live 3-Trial Ablation Summary at $c=100$ (Mean $\pm$ Std)}
+\label{tab:overhead}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+Config & Contain. (\%) & p99 (ms) & RPS & Failover (s) \\
+\midrule
+C0 Baseline & -- & -- & -- & -- \\
+C1 +NetPol/Kyverno & -- & -- & -- & -- \\
+C2 +eBPF Tetragon & -- & -- & -- & -- \\
+C3 +Sandbox & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Limitations \& Future Work}
+Single-host \texttt{kind} virtualization introduces shared-kernel contention relative to multi-node EKS/RKE2 deployments. Future work will transition Tetragon hooks from \texttt{Post} observability to inline \texttt{Sigkill}/\texttt{Override} enforcement and automatically synthesize per-service seccomp allowlists from staging traces.
+
+\section*{Reproducibility Statement}
+All manifests, attack tests, load scripts, and offline CI validators are MIT-licensed at \url{https://github.com/Nayem95/ebpf-k8s-zerotrust-sandbox-bench}.
+
+\begin{thebibliography}{6}
+\bibitem{watson2010capsicum} R.~N.~M.~Watson, J.~Anderson, B.~Laurie, and K.~Kennaway, ``Capsicum: Practical capabilities for UNIX,'' in \emph{Proc. USENIX Security Symp.}, 2010.
+\bibitem{gregg2019bpf} B.~Gregg, \emph{BPF Performance Tools}. Addison-Wesley, 2019.
+\bibitem{tetragon2026} Cilium Project, ``Tetragon: eBPF-based security observability and runtime enforcement,'' \url{https://tetragon.io/docs/}, 2026.
+\bibitem{kyverno2026} CNCF Kyverno Project, ``Kyverno policy engine documentation,'' \url{https://kyverno.io/docs/}, 2026.
+\bibitem{cis2026k8s} Center for Internet Security, ``CIS Kubernetes Benchmark,'' \url{https://www.cisecurity.org/benchmark/kubernetes}, 2026.
+\bibitem{pcidss2024} PCI Security Standards Council, ``Payment Card Industry Data Security Standard (PCI DSS) v4.0.1,'' 2024.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-api
+  namespace: fintech-demo
+  labels:
+    app: payment-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: payment-api
+  template:
+    metadata:
+      labels:
+        app: payment-api
+    spec:
+      containers:
+        - name: payment-api
+          image: mock-payment-api:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SECURITY_PROFILE
+              value: baseline
+            - name: DB_HOST
+              value: mysql-svc
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-api-svc
+  namespace: fintech-demo
+spec:
+  selector:
+    app: payment-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000

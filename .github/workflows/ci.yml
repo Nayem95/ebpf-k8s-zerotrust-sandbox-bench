@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies (includes ansible-core & yamllint)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Lint Python and YAML manifests
+        run: |
+          ruff check benchmarks tests app
+          yamllint -d "{extends: relaxed, rules: {line-length: disable}}" cluster security .github
+
+      - name: Validate bash script syntax
+        run: bash -n benchmarks/attack_sim.sh
+
+      - name: Run offline pytest suite (includes ansible-playbook --syntax-check)
+        run: pytest -v
+
+      - name: End-to-end mock plotting smoke check (NOT live results)
+        run: |
+          python benchmarks/run_load_bench.py --mode mock --trials 2 --results-dir /tmp/ci_p2
+          python benchmarks/plot_overhead.py --summary /tmp/ci_p2/mock_overhead_summary.csv --out-dir /tmp/ci_p2 --watermark "CI MOCK SMOKE CHECK ONLY"
